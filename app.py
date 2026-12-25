@@ -446,7 +446,7 @@ team_stat_row = pd.DataFrame(
         }
     ]
 )
-st.dataframe(team_stat_row, use_container_width=True, hide_index=True)
+st.dataframe(team_stat_row, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------------------
 # Player drill-down
@@ -490,7 +490,7 @@ if player_names:
                 }
             ]
         ),
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -504,7 +504,7 @@ if player_names:
             "fg_pct": "FG%", "fg3_pct": "3P%", "ft_pct": "FT%",
         }
     )
-    st.dataframe(roster, use_container_width=True, hide_index=True, height=320)
+    st.dataframe(roster, width="stretch", hide_index=True, height=320)
 else:
     st.warning("No player rows in the committed snapshot for this team.")
 
@@ -530,7 +530,7 @@ view = filtered_teams[
         "reb": "REB", "ast": "AST",
     }
 ).sort_values(["Conf", "Seed"])
-st.dataframe(view, use_container_width=True, hide_index=True, height=380)
+st.dataframe(view, width="stretch", hide_index=True, height=380)
 st.download_button(
     "Download this table (CSV)",
     data=view.to_csv(index=False).encode("utf-8"),
