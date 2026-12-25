@@ -12,8 +12,9 @@ Built with Streamlit + folium + `streamlit-folium`, same shape as the
 
 ## Run it
 
-Runs fully offline: the app reads only the committed snapshot in `data/`.
-No API keys, no runtime network calls, no `nba_api` at runtime.
+All stats come from the committed snapshot in `data/`: no API keys, and no
+`nba_api` at runtime. The browser does need internet access for the map itself
+(Leaflet from a CDN and OpenStreetMap basemap tiles).
 
 ```bash
 python -m venv .venv
@@ -32,9 +33,9 @@ Then open http://localhost:8501.
 
 | Area | Contents |
 |---|---|
-| Map | 50 states + DC as polygons, coloured by the state's NBA team; one pin per team at its arena city; a legend with all 30 team colours |
+| Map | 50 states + DC as polygons, coloured by the state's NBA team; one pin per team at its arena city; a collapsible legend with all 30 team colours |
 | Sidebar | Manual team selector (fallback if a click doesn't register), conference filter, division filter, team search box |
-| Team page | W-L record, conference seed, PPG, opponent PPG, net rating, last 10, a scouting-style summary block, and a team stat line |
+| Team page | W-L record, conference seed, PPG, opponent PPG, point differential per game, last 10, a scouting-style summary block, and a team stat line |
 | Player drill-down | Player selector over the team roster, the player's season averages (GP, MIN, PTS, REB, AST, STL, BLK, FG%, 3P%, FT%), plus the full roster table |
 | Results table | All filtered teams, sortable, with a CSV download button |
 
@@ -46,9 +47,9 @@ Then open http://localhost:8501.
   shared states: California (LAL / LAC / GSW / SAC), New York (NYK / BKN),
   Texas (DAL / HOU / SAS).
 * Clicking works via `streamlit_folium.st_folium`, which returns the last
-  clicked object; `folium_static` cannot do this. A pin click comes back in
-  `last_object_clicked_tooltip`; a state click comes back in
-  `last_active_drawing` (see *Known trade-offs*).
+  clicked object; `folium_static` cannot do this (see *Known trade-offs*).
+* The selected team's pin gets a yellow ring. Selecting and filtering redraw
+  only the pins, so the map keeps its zoom and position.
 * The manual **Team** selectbox in the sidebar always works too.
 
 ## Tests
@@ -59,14 +60,11 @@ pytest -q
 ```
 
 * `tests/test_click_handling.py` drives the app end-to-end through Streamlit's
-  `AppTest`, feeding it the click payloads `streamlit-folium` really produces:
-  a **pin** click arrives with a tooltip and no state in `last_active_drawing`,
-  while a **state polygon** click arrives with the state in
-  `last_active_drawing` and a tooltip that is `None` or still the previous
-  pin's label.
-* `tests/test_click_resolver.py` exercises `app.resolve_click_target` (the
-  handler the script's click block wraps) directly.
-
+  `AppTest`, with a stand-in map that keeps stale fields between clicks the way
+  the `streamlit-folium` frontend does. It covers sequences of pin, state and
+  sidebar selections, plus the filters.
+* `tests/test_click_resolver.py` exercises `app.resolve_click_target` directly,
+  including all 30 pins.
 
 ## Team → state mapping
 
@@ -150,19 +148,21 @@ SANITY OK: 30 teams, player rows join to 30 team ids, geojson 0.51 MB < 10 MB
 * **`st_folium` iframe sizing.** `st_folium`'s component iframe otherwise
   auto-sizes to a few thousand px and leaves a large blank gap below the map
   (the same problem the electorate-map app hit). `app.py` sets an explicit
-  `height`/`width` on the component and clamps the iframe with injected CSS
+  `height` on the component and clamps the iframe with injected CSS
   (`iframe[title="streamlit_folium.st_folium"] { height: …px !important }`),
-  measured at 620 px.
-* **State clicks arrive as a drawing, not a tooltip.** `streamlit-folium`
-  0.29.0's `onLayerClick` only sets `last_object_clicked_tooltip` when the
-  clicked layer exposes `_tooltip._content`; a folium `GeoJson` feature does
-  not, so a **state polygon** click never updates the tooltip (it stays on the
-  previous pin's label). The clicked state is instead in `last_active_drawing`
-  (`properties.name`). `app.py` therefore requests *both* fields and
-  `resolve_click_target` keys state selection off the drawing — a pin's own
-  GeoJSON carries no `properties.name`, so pins still win by tooltip.
+  measured at 620 px. The width follows the page.
+* **Telling clicks apart.** `streamlit-folium` never clears old fields: a pin
+  click leaves the previous state in `last_active_drawing`, and the last payload
+  is re-sent on every rerun. `app.py` therefore treats a click as new only when
+  `last_object_clicked_count` changes, and uses `last_object_clicked` to decide
+  what was hit: a pin reports its exact coordinates, anything else is a state.
+  Leaflet only reports a pin's centre for a radius of 10 px or less, so keep
+  `PIN_RADIUS*` within that.
+* **"Diff" is not net rating.** The `net_rating` column in `nba_teams.csv` holds
+  the standings' point differential per game, not a per-100-possessions rating,
+  so the app labels it as a differential.
 * **Single season.** Only 2025-26 is committed; bump `SEASON` in
-  `scripts/build_data.py` and re-run to change it (this changes a dataset, so
+  `scripts/build_data.py` and `SEASON_LABEL` in `app.py`, then re-run to change it (this changes a dataset, so
   expect the numbers to move).
 * **Player team attribution** uses the `TEAM_ID` on each
   `LeagueDashPlayerStats` row; rows that don't join to one of the 30 real team
