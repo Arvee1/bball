@@ -5,7 +5,8 @@ coloured by the NBA team that plays there; every team also gets a pin at its
 arena city. **Click a state or a team pin to load that team's stats**, then
 drill down into the roster and pick a player to see their season averages.
 
-Season: **2025-26** (a single committed snapshot — there is no season picker).
+Season: **2026-27**, as of the snapshot date shown in the sidebar (a single
+committed snapshot — it does not update itself, and there is no season picker).
 
 Built with Streamlit + folium + `streamlit-folium`, same shape as the
 `Arvee1/electorate-map` app, but for the NBA and on a US map.
@@ -93,8 +94,9 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
 
 | File | Contents |
 |---|---|
-| `data/nba_teams.csv` | 30 rows — ids, names, arena, city, state, primary colour, conference/division, plus 2025-26 per-game team stats and standings |
-| `data/nba_players.csv` | 582 rows — 2025-26 per-game season averages, one row per player-team, joining to exactly the 30 team ids |
+| `data/nba_teams.csv` | 30 rows — ids, names, arena, city, state, primary colour, conference/division, plus 2026-27 per-game team stats and standings |
+| `data/nba_players.csv` | one row per player so far — 2026-27 per-game season averages, joining to exactly the 30 team ids |
+| `data/snapshot.json` | season and snapshot date, shown in the app |
 | `data/us_states.geojson` | 51 simplified features (50 states + DC), ~0.51 MB |
 
 ### Sources and licences
@@ -124,7 +126,7 @@ build-only in `requirements.txt` — the app itself does not import them):
 pip install -r requirements.txt
 python scripts/build_data.py                 # writes data/ and prints the sanity report
 python scripts/build_data.py --out data      # (default) explicit output dir
-python scripts/build_data.py --season 2025-26
+python scripts/build_data.py --season 2026-27
 ```
 
 The script retries each NBA request up to 4 times, caches the Census zip under
@@ -161,8 +163,8 @@ SANITY OK: 30 teams, player rows join to 30 team ids, geojson 0.51 MB < 10 MB
 * **"Diff" is not net rating.** The `net_rating` column in `nba_teams.csv` holds
   the standings' point differential per game, not a per-100-possessions rating,
   so the app labels it as a differential.
-* **Single season.** Only 2025-26 is committed; bump `SEASON` in
-  `scripts/build_data.py` and `SEASON_LABEL` in `app.py`, then re-run to change it (this changes a dataset, so
+* **Single season.** Only 2026-27 is committed; bump `SEASON` in
+  `scripts/build_data.py`, then re-run to change it (this changes a dataset, so
   expect the numbers to move).
 * **Player team attribution** uses the `TEAM_ID` on each
   `LeagueDashPlayerStats` row; rows that don't join to one of the 30 real team
@@ -171,7 +173,7 @@ SANITY OK: 30 teams, player rows join to 30 team ids, geojson 0.51 MB < 10 MB
 ## Attribution
 
 Unofficial app — not affiliated with or endorsed by the NBA.
-Season 2025-26 data courtesy of the NBA / stats.nba.com, retrieved via
+Season 2026-27 data courtesy of the NBA / stats.nba.com, retrieved via
 `nba_api` and committed as a static snapshot.
 US state boundaries: US Census Bureau Cartographic Boundary Files, public
 domain. Basemap tiles © OpenStreetMap contributors (ODbL).
