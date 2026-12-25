@@ -1,0 +1,15 @@
+# NBA Stats Map — pinned dependencies.
+#
+# Runtime (the Streamlit app reads only the committed snapshot in data/):
+streamlit==1.69.0
+streamlit-folium==0.29.0
+folium==1.0.0
+pandas==3.1.2
+
+# Build-only (needed by scripts/build_data.py to regenerate data/, not by the app):
+nba_api==1.12.0
+pyshp==3.2.0
+shapely==2.2.0
+
+# Test-only (needed to run tests/, not by the app):
+pytest==9.2.0

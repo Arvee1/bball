@@ -1,0 +1,9 @@
+# Local / build artefacts — never commit these
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.build_cache/
+.streamlit/secrets.toml
+.DS_Store
