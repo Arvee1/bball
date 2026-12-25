@@ -1,7 +1,7 @@
 """NBA Stats Map — a Streamlit + folium app.
 
 Click a state polygon or a team pin on the map to select an NBA team and load
-its 2025-26 season stats, then drill down into the roster and pick a player.
+its season stats, then drill down into the roster and pick a player.
 
 Every number comes from the committed snapshot in ``data/``
 (see ``scripts/build_data.py``). No API keys and no server-side network calls;
@@ -10,6 +10,7 @@ the browser still fetches Leaflet and the OpenStreetMap basemap tiles.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import math
 from pathlib import Path
@@ -29,7 +30,11 @@ TEAMS_CSV = DATA_DIR / "nba_teams.csv"
 PLAYERS_CSV = DATA_DIR / "nba_players.csv"
 STATES_GEOJSON = DATA_DIR / "us_states.geojson"
 
-SEASON_LABEL = "2025-26"
+# Season and date of the committed data, written by scripts/build_data.py.
+_snapshot = json.loads((DATA_DIR / "snapshot.json").read_text())
+SEASON_LABEL = _snapshot["season"]
+_as_of = dt.date.fromisoformat(_snapshot["as_of"])
+AS_OF_LABEL = f"{_as_of.day} {_as_of:%b %Y}"
 MAP_HEIGHT = 620          # px — explicit, so the component iframe can be clamped
 NO_TEAM_COLOR = "#d9d9d9"
 MAP_CENTER = [39.5, -98.35]
@@ -239,7 +244,7 @@ def select_team(team_id: int) -> None:
 
 with st.sidebar:
     st.title("🏀 NBA Stats Map")
-    st.caption(f"Season {SEASON_LABEL} · committed snapshot")
+    st.caption(f"Season {SEASON_LABEL} · stats as of {AS_OF_LABEL}")
 
     st.subheader("Select a team")
     ordered = teams.sort_values("full_name").reset_index(drop=True)
@@ -466,7 +471,7 @@ summary = [
     f"Shooting splits: {team['fg_pct']*100:.1f}% FG, {team['fg3_pct']*100:.1f}% 3P ({three_rank} of 30), "
     f"{team['ft_pct']*100:.1f}% FT. They average {team['reb']:.1f} rebounds and "
     f"{team['ast']:.1f} assists, with {team['stl']:.1f} steals and {team['blk']:.1f} blocks per game.",
-    f"Season-ending streak: {team['streak'].replace(' ', '')} (last 10: {team['l10']}).",
+    f"Current streak: {team['streak'].replace(' ', '')} (last 10: {team['l10']}).",
 ]
 if leader is not None:
     summary.append(
@@ -579,7 +584,7 @@ st.divider()
 st.caption(
     "Unofficial app — not affiliated with or endorsed by the NBA. "
     f"Season {SEASON_LABEL} data courtesy of the NBA / stats.nba.com, retrieved via the "
-    "`nba_api` package and committed as a static snapshot. "
+    f"`nba_api` package as a static snapshot on {AS_OF_LABEL}. "
     "US state boundaries: US Census Bureau Cartographic Boundary Files "
     "(cb_2023_us_state_5m), public domain. "
     "Basemap tiles © OpenStreetMap contributors (ODbL)."

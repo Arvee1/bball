@@ -1,18 +1,19 @@
 """Build the committed NBA data snapshot for the stats-map app.
 
 Runs ONCE, offline-friendly afterwards. Pulls team stats / standings / player
-season averages for the 2025-26 season from stats.nba.com via the ``nba_api``
+season averages for the 2026-27 season from stats.nba.com via the ``nba_api``
 package, joins them to a hardcoded team -> (city, state, arena, colour) map,
 and writes committed files into ``data/``:
 
     data/nba_teams.csv     30 rows, one per NBA team (+ season stats)
-    data/nba_players.csv   one row per player-team for 2025-26 (season averages)
+    data/nba_players.csv   one row per player-team for 2026-27 (season averages)
+    data/snapshot.json     season and date of the snapshot, shown in the app
     data/us_states.geojson 50 US states + DC, simplified, from the US Census
 
 The app at runtime reads ONLY these files: no network, no API keys.
 
 Usage:
-    python scripts/build_data.py [--season 2025-26] [--out data]
+    python scripts/build_data.py [--season 2026-27] [--out data]
 
 Regenerating needs network access to stats.nba.com and these build-only deps:
 nba_api, pyshp, shapely (see README "Regenerating the data").
@@ -21,6 +22,7 @@ nba_api, pyshp, shapely (see README "Regenerating the data").
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import sys
@@ -62,8 +64,8 @@ TEAM_META = [
     (1610612752, "NYK", "New York Knicks", "Knicks", "New York", "New York", "Madison Square Garden", 40.7505, -73.9934, "#F58426", "East", "Atlantic"),
     (1610612760, "OKC", "Oklahoma City Thunder", "Thunder", "Oklahoma City", "Oklahoma", "Paycom Center", 35.4634, -97.5151, "#007AC1", "West", "Northwest"),
     (1610612753, "ORL", "Orlando Magic", "Magic", "Orlando", "Florida", "Kia Center", 28.5392, -81.3839, "#0077C0", "East", "Southeast"),
-    (1610612755, "PHI", "Philadelphia 76ers", "76ers", "Philadelphia", "Pennsylvania", "Wells Fargo Center", 39.9012, -75.1720, "#006BB6", "East", "Atlantic"),
-    (1610612756, "PHX", "Phoenix Suns", "Suns", "Phoenix", "Arizona", "Footprint Center", 33.4457, -112.0712, "#1D1160", "West", "Pacific"),
+    (1610612755, "PHI", "Philadelphia 76ers", "76ers", "Philadelphia", "Pennsylvania", "Xfinity Mobile Arena", 39.9012, -75.1720, "#006BB6", "East", "Atlantic"),
+    (1610612756, "PHX", "Phoenix Suns", "Suns", "Phoenix", "Arizona", "Mortgage Matchup Center", 33.4457, -112.0712, "#1D1160", "West", "Pacific"),
     (1610612757, "POR", "Portland Trail Blazers", "Trail Blazers", "Portland", "Oregon", "Moda Center", 45.5316, -122.6668, "#E03A3E", "West", "Northwest"),
     (1610612758, "SAC", "Sacramento Kings", "Kings", "Sacramento", "California", "Golden 1 Center", 38.5802, -121.4996, "#5A2D81", "West", "Pacific"),
     (1610612759, "SAS", "San Antonio Spurs", "Spurs", "San Antonio", "Texas", "Frost Bank Center", 29.4271, -98.4375, "#000000", "West", "Southwest"),
@@ -80,7 +82,7 @@ PRIMARY_STATE_TEAM = {
     "Texas": "DAL",
 }
 
-SEASON = "2025-26"
+SEASON = "2026-27"
 
 CENSUS_URL = "https://www2.census.gov/geo/tiger/GENZ2023/shp/cb_2023_us_state_5m.zip"
 CENSUS_LICENCE = "US Census Bureau Cartographic Boundary Files, public domain"
@@ -397,6 +399,8 @@ def main() -> int:
     players.to_csv(players_path, index=False)
     with states_path.open("w") as fh:
         json.dump(states, fh, separators=(",", ":"))
+    snapshot = {"season": args.season, "as_of": dt.date.today().isoformat()}
+    (out_dir / "snapshot.json").write_text(json.dumps(snapshot, indent=2) + "\n")
 
     log("")
     log("WROTE:")
