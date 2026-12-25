@@ -10,3 +10,6 @@ pandas==3.1.2
 nba_api==1.12.0
 pyshp==3.2.0
 shapely==2.2.0
+
+# Test-only (needed to run tests/, not by the app):
+pytest==9.2.0

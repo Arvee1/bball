@@ -170,6 +170,83 @@ def color_for_state(state_name: str) -> str:
     return str(id_to_row[tid]["primary_color"])
 
 
+def _state_name_from_drawing(payload: dict):
+    """State name carried by a GeoJson click, or ``None``.
+
+    A polygon click returns the clicked feature in ``last_active_drawing``. A
+    team pin is a Leaflet ``CircleMarker`` whose ``toGeoJSON()`` carries no
+    ``properties.name``, so a pin's drawing never resolves to a state here.
+    """
+    if not payload:
+        return None
+    drawing = payload.get("last_active_drawing")
+    if isinstance(drawing, dict):
+        props = drawing.get("properties")
+        if isinstance(props, dict):
+            name = props.get("name")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return None
+
+
+def resolve_click_target(payload: dict, *, prev_tooltip=None, prev_state=None):
+    """Resolve a st_folium click payload to ``(team_id, signature)``.
+
+    Returns ``(None, None)`` for a click that names no NBA team (a state with
+    no team, a map pan, an unchanged repeat payload, ...).
+
+    The two real payload shapes produced by streamlit-folium 0.29.0 are:
+
+    * **team pin** — ``last_object_clicked_tooltip`` holds the pin's tooltip;
+      ``last_active_drawing`` is ``None`` or the pin's own ``Point`` feature
+      (no ``properties.name``).
+    * **state polygon** — ``last_active_drawing`` is the clicked feature and
+      ``properties.name`` is the state; ``onLayerClick`` does not propagate a
+      folium ``GeoJson`` tooltip, so ``last_object_clicked_tooltip`` is ``None``
+      or still the previous pin's label. State selection must therefore key off
+      the drawing, never off the (stale) tooltip.
+
+    ``prev_tooltip`` / ``prev_state`` are the values from the last click we
+    acted on; they tell a fresh field from a stale one so a freshly clicked
+    state is not masked by the pin tooltip that preceded it.
+    """
+    if not payload:
+        return None, None
+
+    raw_tip = payload.get("last_object_clicked_tooltip")
+    tooltip = raw_tip.strip() if isinstance(raw_tip, str) else None
+    state_name = _state_name_from_drawing(payload)
+
+    tip_is_fresh = bool(tooltip) and tooltip != prev_tooltip
+    drawing_is_fresh = bool(state_name) and state_name != prev_state
+
+    # 1. A fresh pin tooltip wins — pins disambiguate shared states.
+    if tip_is_fresh and tooltip in tooltip_to_team_id:
+        return int(tooltip_to_team_id[tooltip]), f"tip:{tooltip}"
+
+    # 2. A fresh polygon drawing names the state — resolved like the tooltip.
+    if drawing_is_fresh and state_name in state_tooltip_to_name:
+        target = primary_team_for_state(state_name)
+        if target is not None:
+            return int(target), f"state:{state_name}"
+
+    # 3. Repeated pin click: the drawing carries no state (a pin's own Point
+    #    feature, or nothing at all) and the tooltip is unchanged, so the
+    #    tooltip is the only signal left. The signature guard in the caller
+    #    stops this from re-firing on every rerun.
+    if tooltip and tooltip in tooltip_to_team_id and state_name is None:
+        return int(tooltip_to_team_id[tooltip]), f"tip:{tooltip}"
+
+    # 4. Defensive: a state tooltip (streamlit-folium never actually emits one
+    #    for a folium GeoJson, but keep the old handler's fallback).
+    if tooltip and tooltip in state_tooltip_to_name and state_name is None:
+        target = primary_team_for_state(state_tooltip_to_name[tooltip])
+        if target is not None:
+            return int(target), f"state:{state_tooltip_to_name[tooltip]}"
+
+    return None, None
+
+
 # ---------------------------------------------------------------------------
 # Session state
 # ---------------------------------------------------------------------------
@@ -178,8 +255,15 @@ if "selected_team_id" not in st.session_state:
     st.session_state.selected_team_id = int(teams.iloc[0]["team_id"])
 if "team_epoch" not in st.session_state:
     st.session_state.team_epoch = 0
+# Last click we acted on. ``_last_click_tip`` is the pin tooltip, ``_last_click_state``
+# the state from the drawing, and ``_last_click_sig`` the dedupe key — used to
+# skip a repeat payload and to tell a fresh click field from a stale one.
 if "_last_click_tip" not in st.session_state:
     st.session_state._last_click_tip = None
+if "_last_click_state" not in st.session_state:
+    st.session_state._last_click_state = None
+if "_last_click_sig" not in st.session_state:
+    st.session_state._last_click_sig = None
 
 
 def select_team(team_id: int, *, from_click: bool) -> None:
@@ -189,7 +273,10 @@ def select_team(team_id: int, *, from_click: bool) -> None:
     st.session_state.selected_team_id = int(team_id)
     st.session_state.team_epoch += 1  # new widget key -> selectbox honours index
     if not from_click:
-        st.session_state._last_click_tip = None  # let the same pin click again
+        # let the same map click select again after a manual change
+        st.session_state._last_click_tip = None
+        st.session_state._last_click_state = None
+        st.session_state._last_click_sig = None
 
 
 # ---------------------------------------------------------------------------
@@ -351,24 +438,38 @@ map_result = st_folium(
     height=MAP_HEIGHT,
     width=MAP_WIDTH,
     use_container_width=False,
-    returned_objects=["last_object_clicked_tooltip", "last_clicked"],
+    returned_objects=[
+        "last_object_clicked_tooltip",
+        "last_active_drawing",
+        "last_clicked",
+    ],
     key="nba_stats_map",
 )
 
 # --- handle a map click -----------------------------------------------------
-clicked_tip = (map_result or {}).get("last_object_clicked_tooltip")
-if clicked_tip:
-    clicked_tip = clicked_tip.strip()
-if clicked_tip and clicked_tip != st.session_state._last_click_tip:
-    target = None
-    if clicked_tip in tooltip_to_team_id:
-        target = tooltip_to_team_id[clicked_tip]                 # a team pin
-    elif clicked_tip in state_tooltip_to_name:
-        target = primary_team_for_state(state_tooltip_to_name[clicked_tip])  # a state
-    if target is not None:
-        st.session_state._last_click_tip = clicked_tip
-        select_team(int(target), from_click=True)
-        st.rerun()
+# A state polygon click shows up only in ``last_active_drawing`` (a folium
+# GeoJson's tooltip is not propagated by st_folium), so both fields are
+# requested and ``resolve_click_target`` decides which one carries the click.
+target, click_sig = resolve_click_target(
+    map_result or {},
+    prev_tooltip=st.session_state._last_click_tip,
+    prev_state=st.session_state._last_click_state,
+)
+if click_sig is not None and click_sig != st.session_state._last_click_sig:
+    raw_tip = (map_result or {}).get("last_object_clicked_tooltip")
+    st.session_state._last_click_sig = click_sig
+    if click_sig.startswith("state:"):
+        # A polygon click leaves the tooltip untouched (it is still the last
+        # pin's label), so keep the remembered pin tooltip and only advance the
+        # state — that is what tells a later genuine pin click apart.
+        st.session_state._last_click_state = _state_name_from_drawing(map_result or {})
+    else:
+        st.session_state._last_click_tip = raw_tip.strip() if isinstance(raw_tip, str) else None
+        # A pin's drawing carries no state; clear it so re-clicking the state
+        # that pin sits in is treated as fresh.
+        st.session_state._last_click_state = None
+    select_team(int(target), from_click=True)
+    st.rerun()
 
 st.caption(
     "Tip: California, New York and Texas host several teams — click the "
