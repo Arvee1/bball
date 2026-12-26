@@ -71,28 +71,36 @@ st.markdown(
 # Data loading (committed snapshot only, cached)
 # ---------------------------------------------------------------------------
 
-@st.cache_data(show_spinner=False)
-def load_teams() -> pd.DataFrame:
-    df = pd.read_csv(TEAMS_CSV)
-    df["latitude"] = df["latitude"].astype(float)
-    df["longitude"] = df["longitude"].astype(float)
-    return df
+# Streamlit Cloud can update the files under a running app without restarting it,
+# which leaves the cache in place. The file version is part of the cache key so
+# refreshed data is picked up instead of last deploy's numbers.
+
+def _file_version(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_mtime_ns, info.st_size
 
 
-@st.cache_data(show_spinner=False)
-def load_players() -> pd.DataFrame:
-    return pd.read_csv(PLAYERS_CSV)
+@st.cache_data(show_spinner=False, max_entries=4)
+def _read_csv(path: Path, version: tuple[int, int]) -> pd.DataFrame:
+    return pd.read_csv(path)
 
 
-@st.cache_data(show_spinner=False)
-def load_states_geojson() -> dict:
-    with STATES_GEOJSON.open() as fh:
-        return json.load(fh)
+@st.cache_data(show_spinner=False, max_entries=2)
+def _read_json(path: Path, version: tuple[int, int]) -> dict:
+    return json.loads(path.read_text())
 
 
-teams = load_teams()
-players = load_players()
-states_geojson = load_states_geojson()
+def load_csv(path: Path) -> pd.DataFrame:
+    return _read_csv(path, _file_version(path))
+
+
+def load_json(path: Path) -> dict:
+    return _read_json(path, _file_version(path))
+
+
+teams = load_csv(TEAMS_CSV)
+players = load_csv(PLAYERS_CSV)
+states_geojson = load_json(STATES_GEOJSON)
 
 # state name -> list of team rows (a US state can host several teams)
 state_to_team_ids: dict[str, list[int]] = {}
