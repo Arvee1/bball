@@ -7,6 +7,7 @@ and writes committed files into ``data/``:
 
     data/nba_teams.csv     30 rows, one per NBA team (+ season stats)
     data/nba_players.csv   one row per player-team for 2026-27 (season averages)
+    data/nba_games.csv     one row per team per completed game (box score totals)
     data/snapshot.json     season and date of the snapshot, shown in the app
     data/us_states.geojson 50 US states + DC, simplified, from the US Census
 
@@ -111,6 +112,7 @@ def fetch_nba_data(season: str):
     from nba_api.stats.endpoints import (
         leaguedashplayerstats,
         leaguedashteamstats,
+        leaguegamelog,
         leaguestandingsv3,
     )
     from nba_api.stats.static import teams as static_teams
@@ -150,8 +152,16 @@ def fetch_nba_data(season: str):
             season_type_all_star="Regular Season",
         ).get_data_frames()[0],
     )
+    games_df = pull(
+        "LeagueGameLog",
+        lambda: leaguegamelog.LeagueGameLog(
+            season=season,
+            season_type_all_star="Regular Season",
+            player_or_team_abbreviation="T",
+        ).get_data_frames()[0],
+    )
     static = static_teams.get_teams()
-    return team_stats_df, standings_df, players_df, static
+    return team_stats_df, standings_df, players_df, games_df, static
 
 
 def build_teams_table(team_stats_df, standings_df, static):
@@ -262,6 +272,39 @@ def build_players_table(players_df, teams_table):
     p = p.sort_values(["team_id", "pts"], ascending=[True, False]).reset_index(drop=True)
     log(f"  players table: {len(p)} rows across {p['team_id'].nunique()} team ids")
     return p
+
+
+def build_games_table(games_df, teams_table):
+    """One row per team per completed game; the opponent's row has the same game_id."""
+    g = games_df[games_df["WL"].isin(["W", "L"])].copy()  # drop games in progress
+    if not (g.groupby("GAME_ID")["TEAM_ID"].nunique() == 2).all() or g.duplicated(["GAME_ID", "TEAM_ID"]).any():
+        raise SystemExit("game log: every game must have exactly two team rows")
+    if set(g["TEAM_ID"]) - set(teams_table["team_id"]):
+        raise SystemExit("game log: unknown team id")
+
+    pair_sum = g.groupby("GAME_ID")["TEAM_ID"].transform("sum")
+    g["opponent_id"] = pair_sum - g["TEAM_ID"]
+    # "ATL vs. BOS" is a home game and "ATL @ BOS" an away game. At a neutral
+    # site the feed can mark both teams as away.
+    away = g["MATCHUP"].str.contains(" @ ", regex=False)
+    both_away = away.groupby(g["GAME_ID"]).transform("all")
+    g["site"] = away.map({True: "Away", False: "Home"}).mask(both_away, "Neutral")
+    # 240 player-minutes in regulation, plus 25 for each overtime.
+    g["overtimes"] = ((g["MIN"] - 240) / 25).round().clip(lower=0).astype(int)
+
+    stats = ["PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "OREB", "DREB",
+             "REB", "AST", "STL", "BLK", "TOV", "PF"]
+    out = g[["GAME_ID", "GAME_DATE", "TEAM_ID", "opponent_id", "site", "WL", "overtimes", *stats]]
+    out = out.rename(columns={"WL": "result"}).rename(columns=str.lower)
+    out[[c.lower() for c in stats]] = out[[c.lower() for c in stats]].astype(int)
+    out = out.sort_values(["game_date", "game_id", "team_id"]).reset_index(drop=True)
+
+    played = out.groupby("team_id").size().reindex(teams_table["team_id"], fill_value=0)
+    behind = teams_table.loc[(played.values != teams_table["gp"].values), "abbreviation"].tolist()
+    if behind:
+        log(f"  WARNING: game log and team records disagree for {behind}; re-run once games finish")
+    log(f"  games table: {out['game_id'].nunique()} games, {out['game_date'].min()} to {out['game_date'].max()}")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -384,11 +427,13 @@ def main() -> int:
     workdir = Path(args.cache)
     workdir.mkdir(parents=True, exist_ok=True)
 
-    team_stats_df, standings_df, players_df, static = fetch_nba_data(args.season)
+    team_stats_df, standings_df, players_df, games_df, static = fetch_nba_data(args.season)
     log("Building teams table ...")
     teams = build_teams_table(team_stats_df, standings_df, static)
     log("Building players table ...")
     players = build_players_table(players_df, teams)
+    log("Building games table ...")
+    games = build_games_table(games_df, teams)
     log("Building states GeoJSON (US Census, public domain) ...")
     states = build_states_geojson(workdir, tolerance=args.tolerance)
 
@@ -397,6 +442,8 @@ def main() -> int:
     states_path = out_dir / "us_states.geojson"
     teams.to_csv(teams_path, index=False)
     players.to_csv(players_path, index=False)
+    games_path = out_dir / "nba_games.csv"
+    games.to_csv(games_path, index=False)
     with states_path.open("w") as fh:
         json.dump(states, fh, separators=(",", ":"))
     snapshot = {"season": args.season, "as_of": dt.date.today().isoformat()}
@@ -406,6 +453,7 @@ def main() -> int:
     log("WROTE:")
     log(f"  {teams_path}   {teams_path.stat().st_size/1e3:.1f} KB, {len(teams)} teams")
     log(f"  {players_path}   {players_path.stat().st_size/1e3:.1f} KB, {len(players)} player rows")
+    log(f"  {games_path}   {games_path.stat().st_size/1e3:.1f} KB, {len(games)} team-game rows")
     log(f"  {states_path}   {states_path.stat().st_size/1e6:.2f} MB, {len(states['features'])} states")
 
     # final sanity gates (spec verification list)

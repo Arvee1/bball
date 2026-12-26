@@ -37,6 +37,7 @@ Then open http://localhost:8501.
 | Map | 50 states + DC as polygons, coloured by the state's NBA team; one pin per team at its arena city; a collapsible legend with all 30 team colours |
 | Sidebar | Manual team selector (fallback if a click doesn't register), conference filter, division filter, team search box |
 | Team page | W-L record, conference seed, PPG, opponent PPG, point differential per game, last 10, a scouting-style summary block, and a team stat line |
+| Games | Every game the team has played: date, opponent, site, result, score and overtime, with home/away, result and opponent filters; pick a game for a side-by-side team box score |
 | Player drill-down | Player selector over the team roster, the player's season averages (GP, MIN, PTS, REB, AST, STL, BLK, FG%, 3P%, FT%), plus the full roster table |
 | Results table | All filtered teams, sortable, with a CSV download button |
 
@@ -67,6 +68,11 @@ pytest -q
 * `tests/test_click_resolver.py` exercises `app.resolve_click_target` directly,
   including all 30 pins.
 
+* `tests/test_games.py` checks the games data against the team records, and the
+  Games section and its filters.
+* `tests/test_data_loading.py` checks that refreshed data files are picked up
+  without a restart.
+
 ## Team → state mapping
 
 Hardcoded in `scripts/build_data.py` (`TEAM_META`), with a sanity check that all
@@ -96,6 +102,7 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
 |---|---|
 | `data/nba_teams.csv` | 30 rows — ids, names, arena, city, state, primary colour, conference/division, plus 2026-27 per-game team stats and standings |
 | `data/nba_players.csv` | one row per player so far — 2026-27 per-game season averages, joining to exactly the 30 team ids |
+| `data/nba_games.csv` | one row per team per completed game — opponent, site, result, overtimes and box score totals; the two teams in a game share a `game_id` |
 | `data/snapshot.json` | season and snapshot date, shown in the app |
 | `data/us_states.geojson` | 51 simplified features (50 states + DC), ~0.51 MB |
 
@@ -104,7 +111,7 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
 * **NBA stats** — `stats.nba.com` via the [`nba_api`](https://github.com/swar/nba_api)
   package (MIT). Endpoints used: `LeagueDashTeamStats` (PerGame),
   `LeagueStandingsV3` (record, playoff rank/seed, points and diff per game),
-  `LeagueDashPlayerStats` (PerGame), and `nba_api.stats.static.teams` for the
+  `LeagueDashPlayerStats` (PerGame), `LeagueGameLog` (team rows), and `nba_api.stats.static.teams` for the
   official team ids/abbreviations. Data courtesy of the NBA / stats.nba.com.
 * **US state boundaries** — US Census Bureau **Cartographic Boundary Files**
   (`cb_2023_us_state_5m`, 1:5,000,000), which are **public domain**.

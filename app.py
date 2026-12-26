@@ -28,6 +28,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 TEAMS_CSV = DATA_DIR / "nba_teams.csv"
 PLAYERS_CSV = DATA_DIR / "nba_players.csv"
+GAMES_CSV = DATA_DIR / "nba_games.csv"
 STATES_GEOJSON = DATA_DIR / "us_states.geojson"
 
 # Season and date of the committed data, written by scripts/build_data.py.
@@ -100,6 +101,7 @@ def load_json(path: Path) -> dict:
 
 teams = load_csv(TEAMS_CSV)
 players = load_csv(PLAYERS_CSV)
+games = load_csv(GAMES_CSV)  # one row per team per game
 states_geojson = load_json(STATES_GEOJSON)
 
 # state name -> list of team rows (a US state can host several teams)
@@ -511,6 +513,106 @@ team_stat_row = pd.DataFrame(
     ]
 )
 st.dataframe(team_stat_row, width="stretch", hide_index=True, column_config=TABLE_FORMAT)
+
+# ---------------------------------------------------------------------------
+# Games: results so far, then a side-by-side box score for one game
+# ---------------------------------------------------------------------------
+
+SITE_PREFIX = {"Home": "vs", "Away": "at", "Neutral": "vs (neutral site)"}
+
+
+def games_for_team(team_id: int) -> pd.DataFrame:
+    """The team's games, newest first, with the opponent's totals as ``*_opp``."""
+    own = games[games["team_id"] == team_id]
+    both = own.merge(
+        games.drop(columns=["game_date", "opponent_id", "site", "result", "overtimes"]),
+        left_on=["game_id", "opponent_id"], right_on=["game_id", "team_id"],
+        suffixes=("", "_opp"), validate="one_to_one",
+    )
+    both["date"] = pd.to_datetime(both["game_date"]).dt.date
+    both["opponent"] = both["opponent_id"].map(lambda t: id_to_row[int(t)]["full_name"])
+    return both.sort_values(["game_date", "game_id"], ascending=False).reset_index(drop=True)
+
+
+def overtime_label(overtimes: int) -> str:
+    return "" if overtimes == 0 else "OT" if overtimes == 1 else f"{overtimes}OT"
+
+
+def game_label(game) -> str:
+    ot = overtime_label(game["overtimes"])
+    return (
+        f"{game['date'].day} {game['date']:%b %Y} · {SITE_PREFIX[game['site']]} {game['opponent']} · "
+        f"{game['result']} {game['pts']}-{game['pts_opp']}" + (f" ({ot})" if ot else "")
+    )
+
+
+def box_score(game, team_name: str) -> pd.DataFrame:
+    def shooting(made: str, attempted: str, side: str) -> str:
+        m, a = int(game[made + side]), int(game[attempted + side])
+        return f"{m}/{a} ({100 * m / a:.1f}%)" if a else "0/0"
+
+    def column(side: str) -> list[str]:
+        return [
+            str(game["pts" + side]),
+            shooting("fgm", "fga", side), shooting("fg3m", "fg3a", side), shooting("ftm", "fta", side),
+            *(str(game[c + side]) for c in ("reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")),
+        ]
+
+    return pd.DataFrame({
+        "Stat": ["Points", "Field goals", "3-pointers", "Free throws", "Rebounds", "Offensive rebounds",
+                 "Defensive rebounds", "Assists", "Steals", "Blocks", "Turnovers", "Fouls"],
+        team_name: column(""),
+        str(game["opponent"]): column("_opp"),
+    })
+
+
+team_games = games_for_team(sel_id)
+st.subheader(f"Games — {team['abbreviation']} ({len(team_games)} played)")
+if team_games.empty:
+    st.info("No games played yet.")
+else:
+    f1, f2, f3 = st.columns(3)
+    # Keyed by team, so the filters start fresh when another team is selected.
+    site = f1.selectbox("Home or away", ["All", *sorted(team_games["site"].unique(), reverse=True)],
+                        key=f"game_site_{sel_id}")
+    result = f2.selectbox("Result", ["All", "Wins", "Losses"], key=f"game_result_{sel_id}")
+    opponent = f3.selectbox("Opponent", ["All", *sorted(team_games["opponent"].unique())],
+                            key=f"game_opponent_{sel_id}")
+    shown = team_games
+    if site != "All":
+        shown = shown[shown["site"] == site]
+    if result != "All":
+        shown = shown[shown["result"] == result[0]]
+    if opponent != "All":
+        shown = shown[shown["opponent"] == opponent]
+
+    if shown.empty:
+        st.info("No games match these filters.")
+    else:
+        wins = int((shown["result"] == "W").sum())
+        st.caption(f"Showing {len(shown)} of {len(team_games)} games · {wins}-{len(shown) - wins} "
+                   f"· {team['abbreviation']} score first")
+        st.dataframe(
+            pd.DataFrame({
+                "Date": shown["date"],
+                "Opponent": shown["opponent"],
+                "Site": shown["site"],
+                "Result": shown["result"],
+                "Score": shown["pts"].astype(str) + "-" + shown["pts_opp"].astype(str),
+                "OT": shown["overtimes"].map(overtime_label),
+                "Margin": shown["pts"] - shown["pts_opp"],
+            }),
+            width="stretch", hide_index=True, height=min(320, 38 + 35 * len(shown)),
+            column_config={
+                "Date": st.column_config.DateColumn(format="D MMM YYYY"),
+                "Margin": st.column_config.NumberColumn(format="%+d"),
+            },
+        )
+        by_id = {int(g["game_id"]): g for _, g in shown.iterrows()}
+        picked_game = st.selectbox("Game details", list(by_id), format_func=lambda i: game_label(by_id[i]),
+                                   key=f"game_select_{sel_id}")
+        st.dataframe(box_score(by_id[picked_game], str(team["full_name"])),
+                     width="stretch", hide_index=True, height="content")
 
 # ---------------------------------------------------------------------------
 # Player drill-down
