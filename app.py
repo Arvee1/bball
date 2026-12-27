@@ -31,6 +31,7 @@ DATA_DIR = BASE_DIR / "data"
 TEAMS_CSV = DATA_DIR / "nba_teams.csv"
 PLAYERS_CSV = DATA_DIR / "nba_players.csv"
 GAMES_CSV = DATA_DIR / "nba_games.csv"
+PLAYER_GAMES_CSV = DATA_DIR / "nba_player_games.csv"
 STATES_GEOJSON = DATA_DIR / "us_states.geojson"
 
 # Season and date of the committed data, written by scripts/build_data.py.
@@ -109,6 +110,7 @@ def load_json(path: Path) -> dict:
 teams = load_csv(TEAMS_CSV)
 players = load_csv(PLAYERS_CSV)
 games = load_csv(GAMES_CSV)  # one row per team per game
+player_games = load_csv(PLAYER_GAMES_CSV)  # one row per player per game
 states_geojson = load_json(STATES_GEOJSON)
 
 # state name -> list of team rows (a US state can host several teams)
@@ -622,7 +624,7 @@ team_stat_row = pd.DataFrame(
 st.dataframe(team_stat_row, width="stretch", hide_index=True, column_config=TABLE_FORMAT)
 
 # ---------------------------------------------------------------------------
-# Games: results so far, then a side-by-side box score for one game
+# Games: results so far, then the team and player box scores for one game
 # ---------------------------------------------------------------------------
 
 SITE_PREFIX = {"Home": "vs", "Away": "at", "Neutral": "vs (neutral site)"}
@@ -673,6 +675,38 @@ def box_score(game, team_name: str) -> pd.DataFrame:
     })
 
 
+def player_box_score(game_id: int, team_id: int) -> pd.DataFrame:
+    """Every player who appeared for the team in this game, top scorer first."""
+    lines = player_games[(player_games["game_id"] == game_id) & (player_games["team_id"] == team_id)]
+    lines = lines.sort_values(["pts", "min"], ascending=False)
+
+    def made_attempted(made: str, attempted: str) -> pd.Series:
+        return lines[made].astype(str) + "/" + lines[attempted].astype(str)
+
+    return pd.DataFrame({
+        "Player": lines["player_name"], "MIN": lines["min"], "PTS": lines["pts"],
+        "REB": lines["reb"], "AST": lines["ast"], "STL": lines["stl"], "BLK": lines["blk"],
+        "FG": made_attempted("fgm", "fga"), "3P": made_attempted("fg3m", "fg3a"),
+        "FT": made_attempted("ftm", "fta"),
+        "TOV": lines["tov"], "PF": lines["pf"], "+/-": lines["plus_minus"],
+    })
+
+
+def open_clicked_game(table_key: str, picker_key: str, game_ids: list[int]) -> None:
+    """Point the game picker at the row just clicked in the games table."""
+    rows = st.session_state[table_key].selection.rows
+    if rows:
+        st.session_state[picker_key] = game_ids[rows[0]]
+
+
+def clear_clicked_game() -> None:
+    """Drop the table's row highlight once the picker shows some other game."""
+    st.session_state.games_table_epoch += 1  # new widget key -> no selection
+
+
+if "games_table_epoch" not in st.session_state:
+    st.session_state.games_table_epoch = 0
+
 team_games = games_for_team(sel_id)
 st.subheader(f"Games — {team['abbreviation']} ({len(team_games)} played)")
 if team_games.empty:
@@ -698,7 +732,11 @@ else:
     else:
         wins = int((shown["result"] == "W").sum())
         st.caption(f"Showing {len(shown)} of {len(team_games)} games · {wins}-{len(shown) - wins} "
-                   f"· {team['abbreviation']} score first")
+                   f"· {team['abbreviation']} score first · tick a row to open that game")
+        by_id = {int(g["game_id"]): g for _, g in shown.iterrows()}
+        picker_key = f"game_select_{sel_id}"
+        # Selections are row numbers, so the key changes whenever the rows do.
+        table_key = f"games_table_{sel_id}_{site}_{result}_{opponent}_{st.session_state.games_table_epoch}"
         st.dataframe(
             pd.DataFrame({
                 "Date": shown["date"],
@@ -710,16 +748,29 @@ else:
                 "Margin": shown["pts"] - shown["pts_opp"],
             }),
             width="stretch", hide_index=True, height=min(320, 38 + 35 * len(shown)),
+            key=table_key, selection_mode="single-row",
+            on_select=lambda: open_clicked_game(table_key, picker_key, list(by_id)),
             column_config={
                 "Date": st.column_config.DateColumn(format="D MMM YYYY"),
                 "Margin": st.column_config.NumberColumn(format="%+d"),
             },
         )
-        by_id = {int(g["game_id"]): g for _, g in shown.iterrows()}
         picked_game = st.selectbox("Game details", list(by_id), format_func=lambda i: game_label(by_id[i]),
-                                   key=f"game_select_{sel_id}")
-        st.dataframe(box_score(by_id[picked_game], str(team["full_name"])),
+                                   key=picker_key, on_change=clear_clicked_game)
+        game = by_id[picked_game]
+        st.markdown("**Player stats**")
+        sides = [(sel_id, str(team["full_name"])), (int(game["opponent_id"]), str(game["opponent"]))]
+        for tab, (side_id, side_name) in zip(st.tabs([name for _, name in sides]), sides):
+            lines = player_box_score(picked_game, side_id)
+            if lines.empty:
+                tab.info("No player stats for this game in the committed snapshot.")
+            else:
+                tab.dataframe(lines, width="stretch", hide_index=True, height="content",
+                              column_config={"+/-": st.column_config.NumberColumn(format="%+d")})
+        st.markdown("**Team totals**")
+        st.dataframe(box_score(game, str(team["full_name"])),
                      width="stretch", hide_index=True, height="content")
+        st.caption("Team turnovers can exceed the players' total: some are charged to the team only.")
 
 # ---------------------------------------------------------------------------
 # Player drill-down

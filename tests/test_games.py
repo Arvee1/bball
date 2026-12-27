@@ -92,3 +92,36 @@ def test_switching_team_shows_that_teams_games(at):
     assert not at.exception
     assert box(at, "Result").value == "All"
     assert len(table(at, "Margin")) == app.id_to_row[int(app.abbr_to_id["DEN"])]["gp"]
+
+
+def test_player_lines_add_up_to_the_team_totals():
+    # Turnovers are left out: some are charged to the team, not to a player.
+    stats = ["pts", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "reb", "ast", "stl", "blk", "pf"]
+    team_totals = app.games.set_index(["game_id", "team_id"])[stats].sort_index()
+    player_totals = app.player_games.groupby(["game_id", "team_id"])[stats].sum().sort_index()
+    assert player_totals.equals(team_totals)
+
+
+def player_tables(at):
+    return [d.value for d in at.dataframe if "+/-" in d.value.columns]
+
+
+def test_picking_a_game_shows_both_teams_players(at):
+    row = app.games_for_team(int(at.session_state["selected_team_id"])).iloc[3]
+    box(at, "Game details").set_value(int(row["game_id"])).run()
+    assert not at.exception
+    own, opponent = player_tables(at)
+    assert (own["PTS"].sum(), opponent["PTS"].sum()) == (row["pts"], row["pts_opp"])
+
+
+def test_game_without_player_rows_says_so(at, monkeypatch):
+    monkeypatch.setattr(app.pd, "read_csv", lambda path, _read=app.pd.read_csv:
+                        _read(path).iloc[:0] if "player_games" in str(path) else _read(path))
+    app.st.cache_data.clear()
+    try:
+        at.run()
+        assert not at.exception
+        assert not player_tables(at)
+        assert any("No player stats" in i.value for i in at.info)
+    finally:
+        app.st.cache_data.clear()
