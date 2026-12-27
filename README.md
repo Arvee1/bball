@@ -15,7 +15,7 @@ Built with Streamlit + folium + `streamlit-folium`, same shape as the
 
 All stats come from the committed snapshot in `data/`: no API keys, and no
 `nba_api` at runtime. The browser does need internet access for the map itself
-(Leaflet from a CDN and OpenStreetMap basemap tiles).
+(Leaflet from a CDN).
 
 ```bash
 python -m venv .venv
@@ -34,7 +34,7 @@ Then open http://localhost:8501.
 
 | Area | Contents |
 |---|---|
-| Map | 50 states + DC as polygons, coloured by the state's NBA team; one pin per team at its arena city; a collapsible legend with all 30 team colours |
+| Map | 50 states + DC as polygons, coloured by the state's NBA team; one labelled pin per team at its arena city; a collapsible legend with all 30 team colours |
 | Sidebar | Manual team selector (fallback if a click doesn't register), conference filter, division filter, team search box |
 | Team page | W-L record, conference seed, PPG, opponent PPG, point differential per game, last 10, a scouting-style summary block, and a team stat line |
 | Games | Every game the team has played: date, opponent, site, result, score and overtime, with home/away, result and opponent filters; pick a game for a side-by-side team box score |
@@ -50,8 +50,8 @@ Then open http://localhost:8501.
   Texas (DAL / HOU / SAS).
 * Clicking works via `streamlit_folium.st_folium`, which returns the last
   clicked object; `folium_static` cannot do this (see *Known trade-offs*).
-* The selected team's pin gets a yellow ring. Selecting and filtering redraw
-  only the pins, so the map keeps its zoom and position.
+* The selected team's pin and state get a yellow outline. Selecting and filtering
+  redraw only the pins and that outline, so the map keeps its zoom and position.
 * The manual **Team** selectbox in the sidebar always works too.
 
 ## Tests
@@ -121,7 +121,6 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
   (`preserve_topology=True`, default tolerance 0.004°, override with
   `--tolerance`) and written as GeoJSON with coordinates rounded to 4 decimals.
   The committed file keeps 100.0% of the source area at ~0.51 MB.
-* **Basemap tiles** — OpenStreetMap tiles, © OpenStreetMap contributors (ODbL).
 
 ### Regenerating the data
 
@@ -150,6 +149,12 @@ SANITY OK: 30 teams, player rows join to 30 team ids, geojson 0.51 MB < 10 MB
   would not be clickable. Teams whose arenas fall within 0.6° of each other are
   placed on a small ring around their centroid; every other team keeps its exact
   arena coordinates, and the hover label always names the real arena.
+* **No basemap.** The states sit on a plain background, so roads and place names
+  don't compete with the team colours. Zooming in therefore shows no extra
+  detail, and Toronto's pin floats north of the border.
+* **The map fits itself to the page width** (`FitToWidth` in `app.py`) until the
+  user first touches it. On maps narrower than 600 px only the selected team
+  keeps its label, because 30 labels would cover the states.
 * **No Leaflet popups.** A popup auto-pans and is large enough to cover a
   neighbouring state or the sibling pin, which blocks the next click. The hover
   tooltip carries the label instead, and the click selects the team whose full
@@ -183,4 +188,4 @@ Unofficial app — not affiliated with or endorsed by the NBA.
 Season 2026-27 data courtesy of the NBA / stats.nba.com, retrieved via
 `nba_api` and committed as a static snapshot.
 US state boundaries: US Census Bureau Cartographic Boundary Files, public
-domain. Basemap tiles © OpenStreetMap contributors (ODbL).
+domain.

@@ -5,7 +5,7 @@ its season stats, then drill down into the roster and pick a player.
 
 Every number comes from the committed snapshot in ``data/``
 (see ``scripts/build_data.py``). No API keys and no server-side network calls;
-the browser still fetches Leaflet and the OpenStreetMap basemap tiles.
+the browser still fetches Leaflet from a CDN.
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ from pathlib import Path
 import folium
 import pandas as pd
 import streamlit as st
+from branca.element import MacroElement
+from folium.template import Template
 from streamlit_folium import st_folium
 
 # ---------------------------------------------------------------------------
@@ -37,9 +39,13 @@ SEASON_LABEL = _snapshot["season"]
 _as_of = dt.date.fromisoformat(_snapshot["as_of"])
 AS_OF_LABEL = f"{_as_of.day} {_as_of:%b %Y}"
 MAP_HEIGHT = 620          # px — explicit, so the component iframe can be clamped
-NO_TEAM_COLOR = "#d9d9d9"
-MAP_CENTER = [39.5, -98.35]
+MAP_BACKGROUND = "#e8eef4"
+NO_TEAM_COLOR = "#cdd5de"
+SELECTED_COLOR = "#ffc400"
+MAP_CENTER = [38.0, -96.0]
 MAP_ZOOM = 4
+# Lower 48 plus Toronto; the map picks the zoom that fits this to its width.
+MAP_BOUNDS = [[24.4, -125.0], [49.6, -66.8]]
 
 st.set_page_config(
     page_title="NBA Stats Map",
@@ -59,8 +65,9 @@ st.markdown(
           height: {MAP_HEIGHT}px !important;
           max-height: {MAP_HEIGHT}px !important;
           min-height: {MAP_HEIGHT}px !important;
-          border: 1px solid #d0d0d0;
-          border-radius: 6px;
+          border: none;
+          border-radius: 14px;
+          box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
       }}
     </style>
     """,
@@ -174,6 +181,13 @@ def _pin_key(lat, lng) -> tuple[float, float]:
 # so a pin's coordinates identify it. This only holds for radius <= 10.
 PIN_RADIUS = 7
 PIN_RADIUS_SELECTED = 10
+# Side of the pin its label sits on, where the default (right) would collide with
+# a neighbouring pin or label.
+LABEL_SIDE = {
+    "GSW": "left", "LAL": "left", "LAC": "left", "CHI": "left", "DET": "left",
+    "NYK": "left", "PHI": "left", "WAS": "left", "SAS": "left", "MEM": "left",
+    "CLE": "below", "IND": "below", "TOR": "above",
+}
 pin_to_team_id = {
     _pin_key(r["map_latitude"], r["map_longitude"]): int(r["team_id"]) for _, r in teams.iterrows()
 }
@@ -322,25 +336,98 @@ st.caption(
 
 def state_style(feature):
     name = feature["properties"]["name"]
-    ids = state_to_team_ids.get(name, [])
     return {
         "fillColor": color_for_state(name),
-        "color": "#555555",
-        "weight": 1.0,
-        "fillOpacity": 0.62 if ids else 0.28,
-        "dashArray": "" if ids else "3,3",
+        "color": "#ffffff",
+        "weight": 1.2,
+        "fillOpacity": 0.82 if name in state_to_team_ids else 1.0,
         # stable class name per state (also makes e2e tests addressable)
         "className": f"statepath statepath-{feature['properties']['abbr']}",
     }
 
 
+def hover_style(feature):
+    if feature["properties"]["name"] in state_to_team_ids:
+        return {"fillOpacity": 1.0, "weight": 2.5}
+    return {}
+
+
+# No basemap tiles: roads, foreign borders and place names only compete with the
+# team colours, so the states are drawn on a plain background.
 m = folium.Map(
     location=MAP_CENTER,
     zoom_start=MAP_ZOOM,
-    tiles="OpenStreetMap",
+    tiles=None,
     height=MAP_HEIGHT,
-    control_scale=True,
+    zoom_snap=0.25,
+    min_zoom=3,
+    max_zoom=9,
 )
+
+
+class FitToWidth(MacroElement):
+    """Show ``bounds`` at any page width, until the user touches the map.
+
+    ``fit_bounds`` runs once, and the iframe may not have its final width by then.
+    """
+
+    _template = Template("""
+        {% macro script(this, kwargs) %}
+        (function (map) {
+            var touched = false;
+            function fit() {
+                if (!touched) { map.fitBounds({{ this.bounds|tojson }}, {animate: false}); }
+            }
+            ["pointerdown", "wheel", "keydown"].forEach(function (type) {
+                map.getContainer().addEventListener(
+                    type, function () { touched = true; }, {capture: true, passive: true});
+            });
+            map.on("resize", fit);
+            fit();
+        })({{ this._parent.get_name() }});
+        {% endmacro %}
+    """)
+
+    def __init__(self, bounds):
+        super().__init__()
+        self._name = "FitToWidth"
+        self.bounds = bounds
+
+
+FitToWidth(MAP_BOUNDS).add_to(m)
+
+MAP_CSS = f"""
+<style>
+  .leaflet-container {{ background: {MAP_BACKGROUND}; font-family: "Source Sans Pro", system-ui, sans-serif; }}
+  /* The browser's focus box around a clicked state; the yellow outline marks it. */
+  .leaflet-container path:focus {{ outline: none; }}
+  /* Decoration only: clicks must reach the pin or state underneath. */
+  .selected-state, .pinlabel, .pinlabel * {{ pointer-events: none !important; }}
+  .pinlabel span {{
+      position: absolute; white-space: nowrap; line-height: 1;
+      font-size: 11px; font-weight: 700; color: #1b2430; background: #fff;
+      padding: 2px 4px; border-radius: 4px; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  }}
+  .pinlabel .right {{ left: 11px; top: -8px; }}
+  .pinlabel .left {{ right: 11px; top: -8px; }}
+  .pinlabel .above {{ bottom: 11px; left: 0; transform: translateX(-50%); }}
+  .pinlabel .below {{ top: 11px; left: 0; transform: translateX(-50%); }}
+  .pinlabel .selected {{ font-size: 14px; background: {SELECTED_COLOR}; }}
+  .pinlabel .selected.right {{ left: 15px; top: -9px; }}
+  .pinlabel .selected.left {{ right: 15px; top: -9px; }}
+  .pinlabel .selected.above {{ bottom: 15px; }}
+  .pinlabel .selected.below {{ top: 15px; }}
+  /* On a phone all 30 labels would cover the map; keep only the selected one. */
+  @media (max-width: 600px) {{ .pinlabel span:not(.selected) {{ display: none; }} }}
+  .leaflet-tooltip {{
+      background: #1b2430; color: #fff; border: none; border-radius: 6px;
+      padding: 6px 10px; font-size: 13px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  }}
+  .leaflet-tooltip::before {{ display: none; }}
+  .leaflet-bar {{ border: none !important; box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25); }}
+</style>
+"""
+m.get_root().html.add_child(folium.Element(MAP_CSS))
 
 # State polygons — clickable; the feature itself is the click payload.
 # No Leaflet popup: popups auto-pan and a large one occludes neighbouring
@@ -349,6 +436,7 @@ for feature in states_geojson["features"]:
     gj = folium.GeoJson(
         feature,
         style_function=lambda _f, s=state_style(feature): s,
+        highlight_function=lambda _f, s=hover_style(feature): s,
         tooltip=state_tooltip(feature["properties"]["name"]),
     )
     gj.add_to(m)
@@ -360,21 +448,40 @@ for feature in states_geojson["features"]:
 # user keeps their zoom and pan. The selected team is drawn last, on top.
 sel_id = int(st.session_state.selected_team_id)
 pins = folium.FeatureGroup(name="Teams")
+for feature in states_geojson["features"]:
+    if feature["properties"]["name"] == str(id_to_row[sel_id]["state"]):
+        folium.GeoJson(
+            feature,
+            style_function=lambda _f: {
+                "fill": False, "color": SELECTED_COLOR, "weight": 3, "className": "selected-state",
+            },
+        ).add_to(pins)
 for _, row in teams.sort_values("team_id", key=lambda ids: ids == sel_id).iterrows():
     tid = int(row["team_id"])
     is_selected = tid == sel_id
+    opacity = 1.0 if is_selected or tid in visible_team_ids else 0.25
+    position = [row["map_latitude"], row["map_longitude"]]
     folium.CircleMarker(
-        location=[row["map_latitude"], row["map_longitude"]],
+        location=position,
         radius=PIN_RADIUS_SELECTED if is_selected else PIN_RADIUS,
-        color="#ffd400" if is_selected else "#ffffff",
-        weight=3.5 if is_selected else 1.5,
+        color=SELECTED_COLOR if is_selected else "#ffffff",
+        weight=3.5 if is_selected else 2,
         fill=True,
         fill_color=str(row["primary_color"]),
-        fill_opacity=0.95 if is_selected or tid in visible_team_ids else 0.35,
-        opacity=1.0 if is_selected or tid in visible_team_ids else 0.35,
+        fill_opacity=opacity,
+        opacity=opacity,
         tooltip=MARKER_TOOLTIP[tid],
         # stable class name so each pin is addressable (also aids e2e tests)
         class_name=f"nbapin nbapin-{row['abbreviation']}",
+    ).add_to(pins)
+    side = LABEL_SIDE.get(row["abbreviation"], "right") + (" selected" if is_selected else "")
+    folium.Marker(
+        location=position,
+        icon=folium.DivIcon(
+            html=f'<span class="{side}" style="opacity:{opacity}">{row["abbreviation"]}</span>',
+            icon_size=(0, 0),
+            class_name="pinlabel",
+        ),
     ).add_to(pins)
 
 # Legend — a folium.Element on the map's own root html (renders in st_folium).
@@ -390,9 +497,9 @@ for _, row in teams.sort_values("abbreviation").iterrows():
         f'<span>{row["abbreviation"]}{extra}</span></div>'
     )
 legend_html = (
-    '<div style="position:absolute;bottom:58px;left:14px;z-index:9999;'
-    "background:rgba(255,255,255,0.94);padding:8px 10px;border:1px solid #999;"
-    'border-radius:5px;font-size:11px;line-height:1.15;font-family:sans-serif;'
+    '<div style="position:absolute;bottom:14px;left:14px;z-index:9999;'
+    "background:#fff;color:#1b2430;padding:8px 12px;box-shadow:0 1px 6px rgba(0,0,0,0.25);"
+    'border-radius:8px;font-size:11px;line-height:1.15;font-family:sans-serif;'
     'max-height:250px;overflow:auto;">'
     '<details><summary style="cursor:pointer;"><b>Legend — NBA team (state colour)</b></summary>'
     '<div style="display:grid;grid-template-columns:repeat(2,minmax(78px,1fr));gap:0 12px;margin-top:4px;">'
@@ -400,7 +507,7 @@ legend_html = (
     + "</div>"
     f'<div style="display:flex;align-items:center;gap:6px;margin-top:5px;border-top:1px solid #ddd;padding-top:4px;">'
     f'<span style="display:inline-block;width:11px;height:11px;background:{NO_TEAM_COLOR};'
-    f'border:1px dashed #888;"></span><span>No NBA team</span></div>'
+    f'border:1px solid #888;"></span><span>No NBA team</span></div>'
     "</details></div>"
 )
 m.get_root().html.add_child(folium.Element(legend_html))
@@ -696,6 +803,5 @@ st.caption(
     f"Season {SEASON_LABEL} data courtesy of the NBA / stats.nba.com, retrieved via the "
     f"`nba_api` package as a static snapshot on {AS_OF_LABEL}. "
     "US state boundaries: US Census Bureau Cartographic Boundary Files "
-    "(cb_2023_us_state_5m), public domain. "
-    "Basemap tiles © OpenStreetMap contributors (ODbL)."
+    "(cb_2023_us_state_5m), public domain."
 )
