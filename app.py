@@ -22,6 +22,8 @@ from branca.element import MacroElement
 from folium.template import Template
 from streamlit_folium import st_folium
 
+from game import game_html
+
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
@@ -39,6 +41,7 @@ _snapshot = json.loads((DATA_DIR / "snapshot.json").read_text())
 SEASON_LABEL = _snapshot["season"]
 _as_of = dt.date.fromisoformat(_snapshot["as_of"])
 AS_OF_LABEL = f"{_as_of.day} {_as_of:%b %Y}"
+GAME_HEIGHT = 700         # px
 MAP_HEIGHT = 620          # px — explicit, so the component iframe can be clamped
 MAP_BACKGROUND = "#e8eef4"
 NO_TEAM_COLOR = "#cdd5de"
@@ -264,14 +267,37 @@ def select_team(team_id: int) -> None:
     st.session_state.team_epoch += 1  # new widget key -> selectbox honours index
 
 
+def set_playing(playing: bool) -> None:
+    """Swap the stats page for the Play Ball game, or back."""
+    st.session_state.playing = playing
+
+
+if "playing" not in st.session_state:
+    st.session_state.playing = False
+
 # ---------------------------------------------------------------------------
-# Sidebar: filters + manual team selector (fallback when a click doesn't land)
+# Sidebar: the game button, filters + manual team selector (fallback when a click doesn't land)
 # ---------------------------------------------------------------------------
 
 with st.sidebar:
     st.title("🏀 NBA Stats Map")
     st.caption(f"Season {SEASON_LABEL} · stats as of {AS_OF_LABEL}")
+    if st.session_state.playing:
+        st.button("← Back to the stats", on_click=set_playing, args=(False,), width="stretch")
+    else:
+        st.button("🏀 Play ball!", on_click=set_playing, args=(True,), type="primary", width="stretch",
+                  help="A retro 5-on-5 game: Lakers vs Celtics, or any two teams.")
 
+if st.session_state.playing:
+    st.title("Play ball!")
+    st.iframe(game_html(teams, players), height=GAME_HEIGHT)
+    st.caption(
+        "Click the court first if the keys don't respond. This season's teams use their five busiest "
+        "regulars, rated from the stats in this app; the 1987 teams use approximate 1986-87 averages."
+    )
+    st.stop()
+
+with st.sidebar:
     st.subheader("Select a team")
     ordered = teams.sort_values("full_name").reset_index(drop=True)
     team_ids = [int(t) for t in ordered["team_id"]]

@@ -39,6 +39,7 @@ Then open http://localhost:8501.
 | Team page | W-L record, conference seed, PPG, opponent PPG, point differential per game, last 10, a scouting-style summary block, and a team stat line |
 | Games | Every game the team has played: date, opponent, site, result, score and overtime, with home/away, result and opponent filters; select a game (tick its row or use the picker) for each player's stats on both teams and a side-by-side team box score |
 | Player drill-down | Player selector over the team roster, the player's season averages (GP, MIN, PTS, REB, AST, STL, BLK, FG%, 3P%, FT%), plus the full roster table |
+| Play ball! | Sidebar button that swaps the page for a retro 5-on-5 basketball game against the computer (see *The game*) |
 | Results table | All filtered teams, sortable, with a CSV download button |
 
 ### Interaction
@@ -53,6 +54,19 @@ Then open http://localhost:8501.
 * The selected team's pin and state get a yellow outline. Selecting and filtering
   redraw only the pins and that outline, so the map keeps its zoom and position.
 * The manual **Team** selectbox in the sidebar always works too.
+
+### The game
+
+**Play ball!** in the sidebar opens an original arcade game in the spirit of the
+late-80s basketball games. It starts on the 1987 Lakers against the 1987 Celtics;
+any of this season's 30 teams can be picked too. Keyboard or touch controls,
+three difficulty levels, no fouls. It runs entirely in the browser (`game/`):
+
+* `engine.js` — rules, physics and computer players; no drawing, so it runs in Node.
+* `screen.js`, `index.html` — drawing, sound, menus and controls.
+* `__init__.py` — builds the page. Current teams field their five busiest regulars,
+  rated from `data/nba_players.csv`. The 1987 ratings are approximate averages
+  entered by hand, not part of the snapshot.
 
 ## Tests
 
@@ -70,6 +84,8 @@ pytest -q
 
 * `tests/test_games.py` checks the games data against the team records, the player
   lines against the team totals, and the Games section and its filters.
+* `tests/test_play_ball.py` checks the game button and team data, and plays whole
+  computer-vs-computer games (skipped if Node.js is not installed).
 * `tests/test_data_loading.py` checks that refreshed data files are picked up
   without a restart.
 
