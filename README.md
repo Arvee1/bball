@@ -34,6 +34,7 @@ Then open http://localhost:8501.
 
 | Area | Contents |
 |---|---|
+| Games of the day | First thing on the page: today's games (US Eastern) with tip-off times, or scores and box scores once they are in; arrows and a date picker go to any other day of the season |
 | Map | 50 states + DC as polygons, coloured by the state's NBA team; one labelled pin per team at its arena city; a collapsible legend with all 30 team colours |
 | Sidebar | Manual team selector (fallback if a click doesn't register), conference filter, division filter, team search box |
 | Team page | W-L record, conference seed, PPG, opponent PPG, point differential per game, last 10, a scouting-style summary block, and a team stat line |
@@ -84,6 +85,8 @@ pytest -q
 
 * `tests/test_games.py` checks the games data against the team records, the player
   lines against the team totals, and the Games section and its filters.
+* `tests/test_games_of_the_day.py` checks the schedule against the results, and the
+  day picker, arrows and box score pop-up.
 * `tests/test_play_ball.py` checks the game button and team data, and plays whole
   computer-vs-computer games (skipped if Node.js is not installed).
 * `tests/test_data_loading.py` checks that refreshed data files are picked up
@@ -120,6 +123,7 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
 | `data/nba_players.csv` | one row per player so far — 2026-27 per-game season averages, joining to exactly the 30 team ids |
 | `data/nba_games.csv` | one row per team per completed game — opponent, site, result, overtimes and box score totals; the two teams in a game share a `game_id` |
 | `data/nba_player_games.csv` | one row per player per completed game — minutes, box score stats and plus/minus; joins to `nba_games.csv` on `game_id` + `team_id` |
+| `data/nba_schedule.csv` | one row per regular-season game, played or not — US Eastern date, tip-off (UTC), teams and arena |
 | `data/snapshot.json` | season and snapshot date, shown in the app |
 | `data/us_states.geojson` | 51 simplified features (50 states + DC), ~0.51 MB |
 
@@ -128,7 +132,7 @@ Committed in `data/` (regenerate with `scripts/build_data.py`):
 * **NBA stats** — `stats.nba.com` via the [`nba_api`](https://github.com/swar/nba_api)
   package (MIT). Endpoints used: `LeagueDashTeamStats` (PerGame),
   `LeagueStandingsV3` (record, playoff rank/seed, points and diff per game),
-  `LeagueDashPlayerStats` (PerGame), `LeagueGameLog` (team and player rows), and `nba_api.stats.static.teams` for the
+  `LeagueDashPlayerStats` (PerGame), `LeagueGameLog` (team and player rows), `ScheduleLeagueV2`, and `nba_api.stats.static.teams` for the
   official team ids/abbreviations. Data courtesy of the NBA / stats.nba.com.
 * **US state boundaries** — US Census Bureau **Cartographic Boundary Files**
   (`cb_2023_us_state_5m`, 1:5,000,000), which are **public domain**.
