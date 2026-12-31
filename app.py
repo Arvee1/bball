@@ -11,9 +11,11 @@ the browser still fetches Leaflet from a CDN.
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
 import math
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import folium
 import pandas as pd
@@ -34,6 +36,7 @@ TEAMS_CSV = DATA_DIR / "nba_teams.csv"
 PLAYERS_CSV = DATA_DIR / "nba_players.csv"
 GAMES_CSV = DATA_DIR / "nba_games.csv"
 PLAYER_GAMES_CSV = DATA_DIR / "nba_player_games.csv"
+SCHEDULE_CSV = DATA_DIR / "nba_schedule.csv"
 STATES_GEOJSON = DATA_DIR / "us_states.geojson"
 
 # Season and date of the committed data, written by scripts/build_data.py.
@@ -55,7 +58,7 @@ st.set_page_config(
     page_title="NBA Stats Map",
     page_icon="🏀",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",  # open on desktop, closed on phones
 )
 
 # st_folium's component iframe otherwise auto-sizes to a few thousand px and
@@ -114,6 +117,7 @@ teams = load_csv(TEAMS_CSV)
 players = load_csv(PLAYERS_CSV)
 games = load_csv(GAMES_CSV)  # one row per team per game
 player_games = load_csv(PLAYER_GAMES_CSV)  # one row per player per game
+schedule = load_csv(SCHEDULE_CSV)  # one row per game, played or not; dates are US Eastern
 states_geojson = load_json(STATES_GEOJSON)
 
 # state name -> list of team rows (a US state can host several teams)
@@ -352,10 +356,218 @@ filtered_teams = teams[teams.apply(passes_filters, axis=1)].copy()
 visible_team_ids = set(int(t) for t in filtered_teams["team_id"])
 
 # ---------------------------------------------------------------------------
+# Box scores, shared by the games of the day and the team page
+# ---------------------------------------------------------------------------
+
+SITE_PREFIX = {"Home": "vs", "Away": "at", "Neutral": "vs (neutral site)"}
+
+
+def games_for_team(team_id: int) -> pd.DataFrame:
+    """The team's games, newest first, with the opponent's totals as ``*_opp``."""
+    own = games[games["team_id"] == team_id]
+    both = own.merge(
+        games.drop(columns=["game_date", "opponent_id", "site", "result", "overtimes"]),
+        left_on=["game_id", "opponent_id"], right_on=["game_id", "team_id"],
+        suffixes=("", "_opp"), validate="one_to_one",
+    )
+    both["date"] = pd.to_datetime(both["game_date"]).dt.date
+    both["opponent"] = both["opponent_id"].map(lambda t: id_to_row[int(t)]["full_name"])
+    return both.sort_values(["game_date", "game_id"], ascending=False).reset_index(drop=True)
+
+
+def overtime_label(overtimes: int) -> str:
+    return "" if overtimes == 0 else "OT" if overtimes == 1 else f"{overtimes}OT"
+
+
+def game_label(game) -> str:
+    ot = overtime_label(game["overtimes"])
+    return (
+        f"{game['date'].day} {game['date']:%b %Y} · {SITE_PREFIX[game['site']]} {game['opponent']} · "
+        f"{game['result']} {game['pts']}-{game['pts_opp']}" + (f" ({ot})" if ot else "")
+    )
+
+
+def box_score(game, team_name: str) -> pd.DataFrame:
+    def shooting(made: str, attempted: str, side: str) -> str:
+        m, a = int(game[made + side]), int(game[attempted + side])
+        return f"{m}/{a} ({100 * m / a:.1f}%)" if a else "0/0"
+
+    def column(side: str) -> list[str]:
+        return [
+            str(game["pts" + side]),
+            shooting("fgm", "fga", side), shooting("fg3m", "fg3a", side), shooting("ftm", "fta", side),
+            *(str(game[c + side]) for c in ("reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")),
+        ]
+
+    return pd.DataFrame({
+        "Stat": ["Points", "Field goals", "3-pointers", "Free throws", "Rebounds", "Offensive rebounds",
+                 "Defensive rebounds", "Assists", "Steals", "Blocks", "Turnovers", "Fouls"],
+        team_name: column(""),
+        str(game["opponent"]): column("_opp"),
+    })
+
+
+def player_box_score(game_id: int, team_id: int) -> pd.DataFrame:
+    """Every player who appeared for the team in this game, top scorer first."""
+    lines = player_games[(player_games["game_id"] == game_id) & (player_games["team_id"] == team_id)]
+    lines = lines.sort_values(["pts", "min"], ascending=False)
+
+    def made_attempted(made: str, attempted: str) -> pd.Series:
+        return lines[made].astype(str) + "/" + lines[attempted].astype(str)
+
+    return pd.DataFrame({
+        "Player": lines["player_name"], "MIN": lines["min"], "PTS": lines["pts"],
+        "REB": lines["reb"], "AST": lines["ast"], "STL": lines["stl"], "BLK": lines["blk"],
+        "FG": made_attempted("fgm", "fga"), "3P": made_attempted("fg3m", "fg3a"),
+        "FT": made_attempted("ftm", "fta"),
+        "TOV": lines["tov"], "PF": lines["pf"], "+/-": lines["plus_minus"],
+    })
+
+
+def show_box_scores(game, team) -> None:
+    """Player lines for both sides, then the team totals; ``game`` is ``team``'s row."""
+    st.markdown("**Player stats**")
+    sides = [(int(team["team_id"]), str(team["full_name"])), (int(game["opponent_id"]), str(game["opponent"]))]
+    for tab, (side_id, _) in zip(st.tabs([name for _, name in sides]), sides):
+        lines = player_box_score(int(game["game_id"]), side_id)
+        if lines.empty:
+            tab.info("No player stats for this game in the committed snapshot.")
+        else:
+            tab.dataframe(lines, width="stretch", hide_index=True, height="content",
+                          column_config={"+/-": st.column_config.NumberColumn(format="%+d")})
+    st.markdown("**Team totals**")
+    st.dataframe(box_score(game, str(team["full_name"])),
+                 width="stretch", hide_index=True, height="content")
+    st.caption("Team turnovers can exceed the players' total: some are charged to the team only.")
+
+
+# ---------------------------------------------------------------------------
+# Games of the day
+# ---------------------------------------------------------------------------
+
+US_EASTERN = ZoneInfo("America/New_York")
+GAME_DAYS = sorted(dt.date.fromisoformat(d) for d in schedule["game_date"].unique())
+
+
+def nba_today() -> dt.date:
+    """Today on the NBA's calendar (US Eastern), kept within the season."""
+    today = dt.datetime.now(US_EASTERN).date()
+    return min(max(today, GAME_DAYS[0]), GAME_DAYS[-1])
+
+
+def neighbour_day(day: dt.date, step: int) -> dt.date | None:
+    """The closest day with games before (-1) or after (1) ``day``."""
+    if step < 0:
+        return max((d for d in GAME_DAYS if d < day), default=None)
+    return min((d for d in GAME_DAYS if d > day), default=None)
+
+
+def games_on(day: dt.date) -> pd.DataFrame:
+    """That day's games in tip-off order, with both scores where they are in."""
+    slate = schedule[schedule["game_date"] == day.isoformat()]
+    results = games[["game_id", "team_id", "pts", "overtimes"]]
+    slate = slate.merge(results.rename(columns={"team_id": "home_id", "pts": "home_pts"}),
+                        on=["game_id", "home_id"], how="left")
+    return slate.merge(results.drop(columns="overtimes").rename(columns={"team_id": "away_id", "pts": "away_pts"}),
+                       on=["game_id", "away_id"], how="left")
+
+
+def clock_label(when: dt.datetime) -> str:
+    return f"{when.hour % 12 or 12}:{when:%M} {'am' if when.hour < 12 else 'pm'}"
+
+
+def tipoff_label(tipoff_utc: str, viewer_timezone: str | None) -> str:
+    """US Eastern tip-off time, plus the viewer's own when that is different."""
+    tipoff = dt.datetime.fromisoformat(tipoff_utc)
+    eastern = tipoff.astimezone(US_EASTERN)
+    label = f"{clock_label(eastern)} ET"
+    try:
+        local = tipoff.astimezone(ZoneInfo(viewer_timezone)) if viewer_timezone else eastern
+    except (ZoneInfoNotFoundError, ValueError):
+        local = eastern
+    if local.replace(tzinfo=None) != eastern.replace(tzinfo=None):
+        label += f" ({local:%a} {clock_label(local)} your time)"
+    return label
+
+
+def score_card(game) -> str:
+    """HTML for one game: away team over home team, the winner in bold."""
+    played = pd.notna(game["home_pts"])
+    rows = ""
+    for side, other in (("away", "home"), ("home", "away")):
+        row = id_to_row[int(game[f"{side}_id"])]
+        won = played and game[f"{side}_pts"] > game[f"{other}_pts"]
+        points = int(game[f"{side}_pts"]) if played else ""
+        rows += (
+            f'<div style="display:flex;align-items:center;gap:8px;font-weight:{700 if won else 400};">'
+            f'<span style="width:10px;height:18px;border-radius:2px;border:1px solid #8886;'
+            f'background:{row["primary_color"]};"></span>'
+            f'<span style="flex:1;">{html.escape(str(row["nickname"]))}</span>'
+            f'<span style="font-size:1.15em;">{points}</span></div>'
+        )
+    return rows
+
+
+@st.dialog("Box score", width="large")
+def box_score_dialog(game_id: int, home_id: int) -> None:
+    home = id_to_row[home_id]
+    home_games = games_for_team(home_id)
+    game = home_games[home_games["game_id"] == game_id].iloc[0]
+    st.markdown(f"**{home['full_name']}** · {game_label(game)}")
+    show_box_scores(game, home)
+
+
+def go_to_day(day: dt.date) -> None:
+    st.session_state.game_day = day
+
+
+if "game_day" not in st.session_state:
+    st.session_state.game_day = nba_today()
+
+st.title("NBA Stats Map")
+day = st.session_state.game_day
+st.subheader("Games of the day" if day == nba_today() else f"Games on {day:%A} {day.day} {day:%B %Y}")
+before, after = neighbour_day(day, -1), neighbour_day(day, 1)
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    st.button("← Previous", on_click=go_to_day, args=(before,), disabled=before is None,
+              help="The last day with games before this one")
+    st.date_input("Day (US Eastern)", key="game_day", min_value=GAME_DAYS[0], max_value=GAME_DAYS[-1],
+                  format="DD/MM/YYYY", width=170)
+    st.button("Next →", on_click=go_to_day, args=(after,), disabled=after is None,
+              help="The next day with games after this one")
+    st.button("Today", on_click=go_to_day, args=(nba_today(),), disabled=day == nba_today())
+
+slate = games_on(day)
+if slate.empty:
+    st.info("No games on this day. Use the arrows to jump to the nearest day with games.")
+else:
+    waiting = int(slate["home_pts"].isna().sum())
+    note = f"{len(slate)} game{'s' if len(slate) != 1 else ''}"
+    if waiting:
+        note += " · scores appear after the next daily data update"
+    st.caption(note)
+    CARDS_PER_ROW = 3
+    for start in range(0, len(slate), CARDS_PER_ROW):
+        columns = st.columns(CARDS_PER_ROW)
+        for column, (_, g) in zip(columns, slate.iloc[start:start + CARDS_PER_ROW].iterrows()):
+            with column.container(border=True, gap="small"):
+                st.markdown(score_card(g), unsafe_allow_html=True)
+                if pd.notna(g["home_pts"]):
+                    ot = overtime_label(int(g["overtimes"]))
+                    st.caption(f"Final{f' ({ot})' if ot else ''} · {g['arena']}")
+                    if st.button("Box score", key=f"day_game_{g['game_id']}", width="stretch"):
+                        box_score_dialog(int(g["game_id"]), int(g["home_id"]))
+                else:
+                    started = dt.datetime.fromisoformat(g["tipoff_utc"]) < dt.datetime.now(dt.timezone.utc)
+                    when = "Score not in yet" if started else tipoff_label(g["tipoff_utc"], st.context.timezone)
+                    st.caption(f"{when} · {g['arena']}")
+
+# ---------------------------------------------------------------------------
 # Map
 # ---------------------------------------------------------------------------
 
-st.title("NBA Stats Map")
+st.divider()
+st.subheader("Team map")
 st.caption(
     "All 50 US states + DC coloured by the NBA team that plays there. "
     "Click a state or a team pin to load that team's stats, then drill into a player."
@@ -653,71 +865,6 @@ st.dataframe(team_stat_row, width="stretch", hide_index=True, column_config=TABL
 # Games: results so far, then the team and player box scores for one game
 # ---------------------------------------------------------------------------
 
-SITE_PREFIX = {"Home": "vs", "Away": "at", "Neutral": "vs (neutral site)"}
-
-
-def games_for_team(team_id: int) -> pd.DataFrame:
-    """The team's games, newest first, with the opponent's totals as ``*_opp``."""
-    own = games[games["team_id"] == team_id]
-    both = own.merge(
-        games.drop(columns=["game_date", "opponent_id", "site", "result", "overtimes"]),
-        left_on=["game_id", "opponent_id"], right_on=["game_id", "team_id"],
-        suffixes=("", "_opp"), validate="one_to_one",
-    )
-    both["date"] = pd.to_datetime(both["game_date"]).dt.date
-    both["opponent"] = both["opponent_id"].map(lambda t: id_to_row[int(t)]["full_name"])
-    return both.sort_values(["game_date", "game_id"], ascending=False).reset_index(drop=True)
-
-
-def overtime_label(overtimes: int) -> str:
-    return "" if overtimes == 0 else "OT" if overtimes == 1 else f"{overtimes}OT"
-
-
-def game_label(game) -> str:
-    ot = overtime_label(game["overtimes"])
-    return (
-        f"{game['date'].day} {game['date']:%b %Y} · {SITE_PREFIX[game['site']]} {game['opponent']} · "
-        f"{game['result']} {game['pts']}-{game['pts_opp']}" + (f" ({ot})" if ot else "")
-    )
-
-
-def box_score(game, team_name: str) -> pd.DataFrame:
-    def shooting(made: str, attempted: str, side: str) -> str:
-        m, a = int(game[made + side]), int(game[attempted + side])
-        return f"{m}/{a} ({100 * m / a:.1f}%)" if a else "0/0"
-
-    def column(side: str) -> list[str]:
-        return [
-            str(game["pts" + side]),
-            shooting("fgm", "fga", side), shooting("fg3m", "fg3a", side), shooting("ftm", "fta", side),
-            *(str(game[c + side]) for c in ("reb", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")),
-        ]
-
-    return pd.DataFrame({
-        "Stat": ["Points", "Field goals", "3-pointers", "Free throws", "Rebounds", "Offensive rebounds",
-                 "Defensive rebounds", "Assists", "Steals", "Blocks", "Turnovers", "Fouls"],
-        team_name: column(""),
-        str(game["opponent"]): column("_opp"),
-    })
-
-
-def player_box_score(game_id: int, team_id: int) -> pd.DataFrame:
-    """Every player who appeared for the team in this game, top scorer first."""
-    lines = player_games[(player_games["game_id"] == game_id) & (player_games["team_id"] == team_id)]
-    lines = lines.sort_values(["pts", "min"], ascending=False)
-
-    def made_attempted(made: str, attempted: str) -> pd.Series:
-        return lines[made].astype(str) + "/" + lines[attempted].astype(str)
-
-    return pd.DataFrame({
-        "Player": lines["player_name"], "MIN": lines["min"], "PTS": lines["pts"],
-        "REB": lines["reb"], "AST": lines["ast"], "STL": lines["stl"], "BLK": lines["blk"],
-        "FG": made_attempted("fgm", "fga"), "3P": made_attempted("fg3m", "fg3a"),
-        "FT": made_attempted("ftm", "fta"),
-        "TOV": lines["tov"], "PF": lines["pf"], "+/-": lines["plus_minus"],
-    })
-
-
 def open_clicked_game(table_key: str, picker_key: str, game_ids: list[int]) -> None:
     """Point the game picker at the row just clicked in the games table."""
     rows = st.session_state[table_key].selection.rows
@@ -784,19 +931,7 @@ else:
         picked_game = st.selectbox("Game details", list(by_id), format_func=lambda i: game_label(by_id[i]),
                                    key=picker_key, on_change=clear_clicked_game)
         game = by_id[picked_game]
-        st.markdown("**Player stats**")
-        sides = [(sel_id, str(team["full_name"])), (int(game["opponent_id"]), str(game["opponent"]))]
-        for tab, (side_id, side_name) in zip(st.tabs([name for _, name in sides]), sides):
-            lines = player_box_score(picked_game, side_id)
-            if lines.empty:
-                tab.info("No player stats for this game in the committed snapshot.")
-            else:
-                tab.dataframe(lines, width="stretch", hide_index=True, height="content",
-                              column_config={"+/-": st.column_config.NumberColumn(format="%+d")})
-        st.markdown("**Team totals**")
-        st.dataframe(box_score(game, str(team["full_name"])),
-                     width="stretch", hide_index=True, height="content")
-        st.caption("Team turnovers can exceed the players' total: some are charged to the team only.")
+        show_box_scores(game, team)
 
 # ---------------------------------------------------------------------------
 # Player drill-down

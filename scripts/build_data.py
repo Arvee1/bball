@@ -9,6 +9,7 @@ and writes committed files into ``data/``:
     data/nba_players.csv   one row per player-team for 2026-27 (season averages)
     data/nba_games.csv     one row per team per completed game (box score totals)
     data/nba_player_games.csv  one row per player per completed game
+    data/nba_schedule.csv  every regular-season game: date, tip-off, teams, arena
     data/snapshot.json     season and date of the snapshot, shown in the app
     data/us_states.geojson 50 US states + DC, simplified, from the US Census
 
@@ -115,6 +116,7 @@ def fetch_nba_data(season: str):
         leaguedashteamstats,
         leaguegamelog,
         leaguestandingsv3,
+        scheduleleaguev2,
     )
     from nba_api.stats.static import teams as static_teams
 
@@ -169,8 +171,12 @@ def fetch_nba_data(season: str):
             player_or_team_abbreviation="P",
         ).get_data_frames()[0],
     )
+    schedule_df = pull(
+        "ScheduleLeagueV2",
+        lambda: scheduleleaguev2.ScheduleLeagueV2(season=season).get_data_frames()[0],
+    )
     static = static_teams.get_teams()
-    return team_stats_df, standings_df, players_df, games_df, player_games_df, static
+    return team_stats_df, standings_df, players_df, games_df, player_games_df, schedule_df, static
 
 
 def build_teams_table(team_stats_df, standings_df, static):
@@ -337,6 +343,30 @@ def build_player_games_table(player_games_df, games_table):
     return out
 
 
+def build_schedule_table(schedule_df, games_table, teams_table):
+    """One row per regular-season game, played or not. Dates are US Eastern."""
+    real_ids = set(teams_table["team_id"])
+    s = schedule_df[
+        schedule_df["gameId"].str.startswith("002")  # regular season
+        & schedule_df["homeTeam_teamId"].isin(real_ids)  # matchups still to be decided have no teams
+        & schedule_df["awayTeam_teamId"].isin(real_ids)
+    ]
+    out = s.rename(columns={
+        "gameId": "game_id", "gameDateTimeUTC": "tipoff_utc", "homeTeam_teamId": "home_id",
+        "awayTeam_teamId": "away_id", "arenaName": "arena", "arenaCity": "city",
+    })
+    out["game_date"] = out["gameDateEst"].str[:10]
+    out = out[["game_id", "game_date", "tipoff_utc", "home_id", "away_id", "arena", "city"]]
+    if out["game_id"].duplicated().any():
+        raise SystemExit("schedule: duplicate game ids")
+    unknown = sorted(set(games_table["game_id"]) - set(out["game_id"]))
+    if unknown:
+        raise SystemExit(f"schedule: played games missing from it: {unknown}")
+    out = out.sort_values(["game_date", "tipoff_utc", "game_id"]).reset_index(drop=True)
+    log(f"  schedule table: {len(out)} games, {out['game_date'].min()} to {out['game_date'].max()}")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 2. US states GeoJSON from the US Census (public domain)
 # ---------------------------------------------------------------------------
@@ -457,7 +487,7 @@ def main() -> int:
     workdir = Path(args.cache)
     workdir.mkdir(parents=True, exist_ok=True)
 
-    team_stats_df, standings_df, players_df, games_df, player_games_df, static = fetch_nba_data(args.season)
+    team_stats_df, standings_df, players_df, games_df, player_games_df, schedule_df, static = fetch_nba_data(args.season)
     log("Building teams table ...")
     teams = build_teams_table(team_stats_df, standings_df, static)
     log("Building players table ...")
@@ -466,6 +496,8 @@ def main() -> int:
     games = build_games_table(games_df, teams)
     log("Building player games table ...")
     player_games = build_player_games_table(player_games_df, games)
+    log("Building schedule table ...")
+    schedule = build_schedule_table(schedule_df, games, teams)
     log("Building states GeoJSON (US Census, public domain) ...")
     states = build_states_geojson(workdir, tolerance=args.tolerance)
 
@@ -478,6 +510,8 @@ def main() -> int:
     games.to_csv(games_path, index=False)
     player_games_path = out_dir / "nba_player_games.csv"
     player_games.to_csv(player_games_path, index=False)
+    schedule_path = out_dir / "nba_schedule.csv"
+    schedule.to_csv(schedule_path, index=False)
     with states_path.open("w") as fh:
         json.dump(states, fh, separators=(",", ":"))
     snapshot = {"season": args.season, "as_of": dt.date.today().isoformat()}
@@ -489,6 +523,7 @@ def main() -> int:
     log(f"  {players_path}   {players_path.stat().st_size/1e3:.1f} KB, {len(players)} player rows")
     log(f"  {games_path}   {games_path.stat().st_size/1e3:.1f} KB, {len(games)} team-game rows")
     log(f"  {player_games_path}   {player_games_path.stat().st_size/1e6:.2f} MB, {len(player_games)} player-game rows")
+    log(f"  {schedule_path}   {schedule_path.stat().st_size/1e3:.1f} KB, {len(schedule)} scheduled games")
     log(f"  {states_path}   {states_path.stat().st_size/1e6:.2f} MB, {len(states['features'])} states")
 
     # final sanity gates (spec verification list)
